@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>シンプルトーク</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 12px; background: #edf1f5; color: #263238;
+      font-family: sans-serif; }
+    .app { max-width: 480px; margin: auto; background: white; border-radius: 18px;
+      overflow: hidden; box-shadow: 0 8px 28px #00000014; }
+    header { padding: 22px; background: #253449; color: white; }
+    h1 { margin: 0 0 6px; font-size: 23px; }
+    header p { margin: 0; font-size: 12px; color: #c8d5e6; }
+    .name-area { padding: 14px 18px; }
+    label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: bold; }
+    input, textarea { width: 100%; padding: 12px; border: 1px solid #d2d9df;
+      border-radius: 9px; font: inherit; font-size: 16px; }
+    input:focus, textarea:focus { outline: 2px solid #06a94f; outline-offset: 1px; }
+    /* 最低条件1：高さを決め、はみ出したメッセージをスクロール表示する */
+    #output { height: 300px; overflow: auto; padding: 18px; background: #b7cee4; }
+    #output:empty::before { content: "まだメッセージはありません"; display: block;
+      text-align: center; color: #425b72; font-size: 13px; margin-top: 110px; }
+    .message { width: fit-content; max-width: 88%; margin: 0 0 16px auto; }
+    .sender { margin-bottom: 5px; font-size: 12px; color: #33465b; }
+    /* 最低条件3：LINE風の緑色の吹き出し */
+    .bubble { background: #9de568; padding: 12px 15px; border-radius: 16px 3px 16px 16px;
+      white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+    .delete { display: block; margin: 5px 0 0 auto; padding: 3px 7px; background: none;
+      color: #33465b; border: 0; text-decoration: underline; cursor: pointer; font-size: 12px; }
+    form { padding: 16px 18px; }
+    textarea { resize: vertical; min-height: 80px; }
+    #send { width: 100%; margin-top: 10px; padding: 13px; background: #06a94f;
+      border: 0; border-radius: 9px; color: white; font-size: 16px; font-weight: bold;
+      cursor: pointer; }
+    #send:disabled { opacity: 0.5; cursor: default; }
+    #status { margin: 10px 0 0; font-size: 12px; color: #526270; line-height: 1.6;
+      overflow-wrap: anywhere; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <h1>シンプルトーク</h1>
+      <p>みんなで使える小さなトークルーム</p>
+    </header>
+
+    <div class="name-area">
+      <label for="uname">ニックネーム</label>
+      <input id="uname" placeholder="例：あかね" maxlength="20" required form="chat-form">
+    </div>
+
+    <div id="output" aria-label="メッセージ一覧"></div>
+
+    <form id="chat-form">
+      <label for="text">メッセージ</label>
+      <textarea id="text" placeholder="メッセージを入力" maxlength="500" required></textarea>
+      <button id="send" type="submit" disabled>送信</button>
+      <p id="status" role="status">準備中です。表示が変わらない場合は設定とネット接続を確認してください。</p>
+    </form>
+  </main>
+
+  <script type="module">
+    // Firebaseの機能をインターネットから読み込む（npmのインストールは不要）
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
+    import { getDatabase, ref, push, set, onChildAdded, onChildRemoved, remove }
+      from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
+
+    // ★ここから：Firebaseの画面で取得した自分の設定に置き換える★
+    // databaseURLがない場合は、Realtime DatabaseのURLを追加する。
+    const firebaseConfig = {
+    apiKey: "AIzaSyB6Wai7Z6IKDTidF4YhWI-6e7P1upuYkUY",
+    authDomain: "simple-chat-363dd.firebaseapp.com",
+    databaseURL: "https://simple-chat-363dd-default-rtdb.firebaseio.com",
+    projectId: "simple-chat-363dd",
+    storageBucket: "simple-chat-363dd.firebasestorage.app",
+    messagingSenderId: "559214889433",
+    appId: "1:559214889433:web:a27f7b532cb9e7a646f1c8"
+  };
+    // ★ここまで★
+
+    // HTMLの入力欄やボタンをJavaScriptから使えるようにする
+    const nameInput = document.querySelector("#uname");
+    const textInput = document.querySelector("#text");
+    const form = document.querySelector("#chat-form");
+    const output = document.querySelector("#output");
+    const sendButton = document.querySelector("#send");
+    const status = document.querySelector("#status");
+
+    // 接続設定が未入力のときは、画面に案内を出す
+    if (!firebaseConfig.databaseURL || Object.values(firebaseConfig).some(value => value.includes("ここに"))) {
+      status.textContent = "先にコード内のfirebaseConfigを自分の設定に置き換えてください。";
+    } else {
+      try {
+        const app = initializeApp(firebaseConfig); // Firebaseに接続する準備
+        const db = getDatabase(app);              // データベースを使う準備
+        const dbRef = ref(db, "messages");        // messagesという保存場所
+
+        sendButton.disabled = false;
+        status.textContent = "名前と本文を入力して送信してください。";
+
+        // 1. 送信：名前と本文をFirebaseに保存する
+        form.addEventListener("submit", async function(event) {
+          event.preventDefault(); // フォーム送信でページが再読み込みされるのを防ぐ
+          const uname = nameInput.value.trim();
+          const text = textInput.value.trim();
+          if (!uname || !text) {
+            alert("名前とメッセージを入力してください。");
+            return;
+          }
+
+          sendButton.disabled = true;
+          status.textContent = "送信中です…";
+          try {
+            const newMessage = push(dbRef);        // メッセージごとの固有IDを作る
+            await set(newMessage, { uname, text }); // そのIDの場所にデータを保存
+            textInput.value = "";
+            textInput.focus();
+            status.textContent = "送信しました。";
+          } catch (error) {
+            status.textContent = "送信できません。Databaseのルールと設定を確認してください。";
+            console.error(error);
+          } finally {
+            sendButton.disabled = false;
+          }
+        });
+
+        // 2. 受信：保存済みのメッセージと、新しく追加されたメッセージを表示する
+        onChildAdded(dbRef, function(data) {
+          const message = data.val();
+          const item = document.createElement("div");
+          item.className = "message";
+          item.id = data.key; // 削除するとき、どの吹き出しかを識別するためのID
+
+          const sender = document.createElement("div");
+          sender.className = "sender";
+          sender.textContent = message.uname;
+
+          const bubble = document.createElement("div");
+          bubble.className = "bubble";
+          bubble.textContent = message.text; // 入力内容をHTMLとして実行せず、文字で表示
+
+          // 3. 最低条件2：メッセージをFirebaseから削除するボタン
+          const deleteButton = document.createElement("button");
+          deleteButton.className = "delete";
+          deleteButton.textContent = "削除";
+          deleteButton.addEventListener("click", async function() {
+            if (!confirm("このメッセージを削除しますか？")) return;
+            try {
+              await remove(ref(db, "messages/" + data.key));
+            } catch (error) {
+              alert("削除できませんでした。通信とDatabaseのルールを確認してください。");
+              console.error(error);
+            }
+          });
+
+          item.append(sender, bubble, deleteButton);
+          output.append(item);
+          output.scrollTop = output.scrollHeight; // 新着メッセージが見える一番下へ移動
+        }, function(error) {
+          status.textContent = "読み込めません。Realtime Databaseのルールと設定を確認してください。";
+          console.error(error);
+        });
+
+        // 4. Firebaseから削除されたら、他の画面でも吹き出しを消す
+        onChildRemoved(dbRef, function(data) {
+          const item = document.getElementById(data.key);
+          if (item) item.remove();
+        });
+      } catch (error) {
+        sendButton.disabled = true;
+        status.textContent = "接続設定を確認してください。databaseURLも必要です。";
+        console.error(error);
+      }
+    }
+  </script>
+</body>
+</html>
